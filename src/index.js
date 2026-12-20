@@ -605,3 +605,4 @@ export default {
     return new Response("GAMER CLUB 2.0");
   }
 };
+
