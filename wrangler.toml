@@ -1,3 +1,8 @@
 name = "gamer-club-2027-v2"
 main = "src/index.js"
 compatibility_date = "2026-12-20"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "gamer-club-db"
+database_id = "423e6f82-5da7-4a19-808b-01eec1e7c1ad"
