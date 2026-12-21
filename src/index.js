@@ -1,5 +1,15 @@
+
 const ARENA_URL = "https://gamer-club-arena.vano2803krim.workers.dev";
 const MAX_INIT_AGE = 86400;
+
+const BUILDINGS = {
+  house: { name: "Оселя", cost: 0 },
+  barn: { name: "Сарай", cost: 100 },
+  coop: { name: "Курятник", cost: 75 },
+  garden: { name: "Сад", cost: 80 },
+  mill: { name: "Мельница", cost: 150 },
+  stable: { name: "Конюшня", cost: 200 }
+};
 
 const cors = {
   "Access-Control-Allow-Origin": ARENA_URL,
@@ -9,7 +19,10 @@ const cors = {
 };
 
 function json(data, status = 200) {
-  return new Response(JSON.stringify(data), { status, headers: cors });
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: cors
+  });
 }
 
 async function setupDB(db) {
@@ -29,28 +42,43 @@ async function setupDB(db) {
     eggs INTEGER NOT NULL DEFAULT 0,
     last_egg_at INTEGER NOT NULL DEFAULT 0
   )`).run();
+
+  await db.prepare(`CREATE TABLE IF NOT EXISTS farm_buildings (
+    telegram_id TEXT NOT NULL,
+    building_id TEXT NOT NULL,
+    built_at INTEGER NOT NULL,
+    PRIMARY KEY (telegram_id, building_id)
+  )`).run();
 }
 
 async function register(db, id, user = {}) {
+  const uid = String(id);
+  const now = Math.floor(Date.now() / 1000);
+
   await db.prepare(`INSERT OR IGNORE INTO players
     (telegram_id, username, first_name, coins, xp, level, wins, losses, created_at)
     VALUES (?, ?, ?, 100, 0, 1, 0, 0, ?)`)
     .bind(
-      String(id),
+      uid,
       user.username || "",
       user.first_name || "Гравець",
-      Math.floor(Date.now() / 1000)
+      now
     ).run();
 
   await db.prepare(`INSERT OR IGNORE INTO arena_games
     (telegram_id, player_hp, enemy_hp, status, updated_at)
     VALUES (?, 100, 100, 'playing', ?)`)
-    .bind(String(id), Math.floor(Date.now() / 1000)).run();
+    .bind(uid, now).run();
 
   await db.prepare(`INSERT OR IGNORE INTO farm_state
     (telegram_id, chickens, eggs, last_egg_at)
     VALUES (?, 0, 0, ?)`)
-    .bind(String(id), Math.floor(Date.now() / 1000)).run();
+    .bind(uid, now).run();
+
+  await db.prepare(`INSERT OR IGNORE INTO farm_buildings
+    (telegram_id, building_id, built_at)
+    VALUES (?, 'house', ?)`)
+    .bind(uid, now).run();
 }
 
 async function getPlayer(db, id) {
@@ -69,6 +97,23 @@ async function getFarm(db, id) {
   return await db.prepare(
     "SELECT * FROM farm_state WHERE telegram_id = ?"
   ).bind(String(id)).first();
+}
+
+async function getBuildings(db, id) {
+  const result = await db.prepare(
+    "SELECT building_id, built_at FROM farm_buildings WHERE telegram_id = ?"
+  ).bind(String(id)).all();
+
+  const built = new Set(
+    (result.results || []).map(item => item.building_id)
+  );
+
+  return Object.entries(BUILDINGS).map(([id, info]) => ({
+    id,
+    name: info.name,
+    cost: info.cost,
+    built: built.has(id)
+  }));
 }
 
 async function verifyTelegram(initData, token) {
@@ -136,6 +181,8 @@ async function playerState(db, id) {
   const p = await getPlayer(db, id);
   const game = await getGame(db, id);
   const farm = await getFarm(db, id);
+  const buildings = await getBuildings(db, id);
+
   const now = Math.floor(Date.now() / 1000);
 
   if (!p || !game || !farm) {
@@ -170,7 +217,8 @@ async function playerState(db, id) {
       ready: !!ready,
       chickens: farm.chickens,
       eggs: farm.eggs + eggsReady
-    }
+    },
+    buildings
   };
 }
 
@@ -264,7 +312,7 @@ async function farmAction(db, id, action) {
     }
 
     await db.prepare(
-      "UPDATE players SET coins = coins - 5 WHERE telegram_id = ?"
+      "UPDATE players SET coins = coins - 5 WHERE telegram_id = ? AND coins >= 5"
     ).bind(String(id)).run();
 
     await db.prepare(
@@ -291,9 +339,13 @@ async function farmAction(db, id, action) {
       throw new Error("Потрібно 50 GC Coins для курки.");
     }
 
-    await db.prepare(
-      "UPDATE players SET coins = coins - 50 WHERE telegram_id = ?"
+    const purchase = await db.prepare(
+      "UPDATE players SET coins = coins - 50 WHERE telegram_id = ? AND coins >= 50"
     ).bind(String(id)).run();
+
+    if (!purchase.meta.changes) {
+      throw new Error("Недостатньо GC Coins.");
+    }
 
     await db.prepare(`UPDATE farm_state
       SET chickens = chickens + 1, last_egg_at = ?
@@ -323,6 +375,56 @@ async function farmAction(db, id, action) {
   }
 
   return { message, ...(await playerState(db, id)) };
+}
+
+async function buildBuilding(db, id, buildingId) {
+  const building = BUILDINGS[buildingId];
+
+  if (!building) {
+    throw new Error("Невідома споруда.");
+  }
+
+  const uid = String(id);
+  const now = Math.floor(Date.now() / 1000);
+
+  if (buildingId === "house") {
+    throw new Error("Ця оселя вже належить тобі.");
+  }
+
+  const result = await db.batch([
+    db.prepare(`UPDATE players
+      SET coins = coins - ?
+      WHERE telegram_id = ?
+      AND coins >= ?
+      AND NOT EXISTS (
+        SELECT 1 FROM farm_buildings
+        WHERE telegram_id = ? AND building_id = ?
+      )`)
+      .bind(building.cost, uid, building.cost, uid, buildingId),
+
+    db.prepare(`INSERT INTO farm_buildings
+      (telegram_id, building_id, built_at)
+      SELECT ?, ?, ?
+      WHERE changes() > 0`)
+      .bind(uid, buildingId, now)
+  ]);
+
+  if (!result[0]?.meta?.changes) {
+    const existing = await db.prepare(
+      "SELECT building_id FROM farm_buildings WHERE telegram_id = ? AND building_id = ?"
+    ).bind(uid, buildingId).first();
+
+    if (existing) {
+      throw new Error("Ця споруда вже побудована!");
+    }
+
+    throw new Error(`Потрібно ${building.cost} GC Coins.`);
+  }
+
+  return {
+    message: `Побудовано: ${building.name}!`,
+    ...(await playerState(db, uid))
+  };
 }
 
 // TELEGRAM
@@ -380,7 +482,6 @@ async function showProfile(db, token, chatId, user) {
   await register(db, user.id, user);
 
   const p = await getPlayer(db, user.id);
-
   const name = p.first_name || p.username || "Гравець";
 
   const text =
@@ -475,8 +576,6 @@ export default {
 
         await setupDB(env.DB);
 
-        // НАТИСКАННЯ КНОПОК PROFILE / TOP / MENU
-
         const callback = update.callback_query;
 
         if (callback) {
@@ -502,8 +601,6 @@ export default {
 
           return new Response("OK");
         }
-
-        // КОМАНДИ БОТА
 
         const msg = update.message;
 
@@ -593,6 +690,12 @@ export default {
           );
         }
 
+        if (url.pathname === "/api/building") {
+          return json(
+            await buildBuilding(env.DB, user.id, body.building_id)
+          );
+        }
+
         return json({ error: "Маршрут не знайдено" }, 404);
 
       } catch (error) {
@@ -605,4 +708,3 @@ export default {
     return new Response("GAMER CLUB 2.0");
   }
 };
-
