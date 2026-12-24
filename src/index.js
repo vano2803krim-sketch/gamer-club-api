@@ -102,18 +102,26 @@ async function setupDB(db) {
     )`
   ];
 
-  for (const q of sql) await db.prepare(q).run();
+  for (const q of sql) {
+    await db.prepare(q).run();
+  }
 }
 
 async function authenticate(request, env) {
   const initData = request.headers.get("X-Telegram-Init-Data");
-  if (!initData || !env.BOT_TOKEN) throw new Error("Telegram authorization required");
+  if (!initData || !env.BOT_TOKEN) {
+    throw new Error("Telegram authorization required");
+  }
 
   const params = new URLSearchParams(initData);
   const hash = params.get("hash");
   const authDate = Number(params.get("auth_date") || 0);
 
-  if (!hash || !authDate || Math.floor(Date.now() / 1000) - authDate > MAX_INIT_AGE) {
+  if (
+    !hash ||
+    !authDate ||
+    Math.floor(Date.now() / 1000) - authDate > MAX_INIT_AGE
+  ) {
     throw new Error("Telegram session expired");
   }
 
@@ -121,24 +129,44 @@ async function authenticate(request, env) {
     .filter(([key]) => key !== "hash")
     .sort(([a], [b]) => a.localeCompare(b));
 
-  const checkString = entries.map(([k, v]) => `${k}=${v}`).join("\n");
+  const checkString = entries
+    .map(([k, v]) => `${k}=${v}`)
+    .join("\n");
+
   const encoder = new TextEncoder();
 
   async function hmac(keyBytes, message) {
     const key = await crypto.subtle.importKey(
-      "raw", keyBytes, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]
+      "raw",
+      keyBytes,
+      { name: "HMAC", hash: "SHA-256" },
+      false,
+      ["sign"]
     );
-    return new Uint8Array(await crypto.subtle.sign("HMAC", key, encoder.encode(message)));
+
+    return new Uint8Array(
+      await crypto.subtle.sign("HMAC", key, encoder.encode(message))
+    );
   }
 
-  const secret = await hmac(encoder.encode("WebAppData"), env.BOT_TOKEN);
-  const calculated = [...await hmac(secret, checkString)]
-    .map(b => b.toString(16).padStart(2, "0")).join("");
+  const secret = await hmac(
+    encoder.encode("WebAppData"),
+    env.BOT_TOKEN
+  );
 
-  if (calculated !== hash) throw new Error("Invalid Telegram signature");
+  const calculated = [...await hmac(secret, checkString)]
+    .map(b => b.toString(16).padStart(2, "0"))
+    .join("");
+
+  if (calculated !== hash) {
+    throw new Error("Invalid Telegram signature");
+  }
 
   const user = JSON.parse(params.get("user") || "{}");
-  if (!user.id) throw new Error("Telegram user not found");
+
+  if (!user.id) {
+    throw new Error("Telegram user not found");
+  }
 
   return {
     id: String(user.id),
@@ -154,7 +182,12 @@ async function ensurePlayer(db, user) {
     INSERT OR IGNORE INTO gc2_players
     (telegram_id,username,first_name,created_at)
     VALUES(?,?,?,?)
-  `).bind(user.id, user.username, user.first_name, now).run();
+  `).bind(
+    user.id,
+    user.username,
+    user.first_name,
+    now
+  ).run();
 
   await db.prepare(`
     INSERT OR IGNORE INTO gc2_world (telegram_id,updated_at)
@@ -162,12 +195,14 @@ async function ensurePlayer(db, user) {
   `).bind(user.id, now).run();
 
   await db.prepare(`
-    INSERT OR IGNORE INTO gc2_arena (telegram_id) VALUES(?)
+    INSERT OR IGNORE INTO gc2_arena (telegram_id)
+    VALUES(?)
   `).bind(user.id).run();
 
   for (const [item, amount] of Object.entries(START_INVENTORY)) {
     await db.prepare(`
-      INSERT OR IGNORE INTO gc2_inventory (telegram_id,item,amount)
+      INSERT OR IGNORE INTO gc2_inventory
+      (telegram_id,item,amount)
       VALUES(?,?,?)
     `).bind(user.id, item, amount).run();
   }
@@ -181,7 +216,8 @@ async function ensurePlayer(db, user) {
   for (let y = 11; y <= 13; y++) {
     for (let x = 7; x <= 10; x++) {
       await db.prepare(`
-        INSERT OR IGNORE INTO gc2_plots (telegram_id,x,y)
+        INSERT OR IGNORE INTO gc2_plots
+        (telegram_id,x,y)
         VALUES(?,?,?)
       `).bind(user.id, x, y).run();
     }
@@ -224,12 +260,14 @@ async function getState(db, id) {
   `).bind(id).first();
 
   return {
-    player, world,
+    player,
+    world,
     buildings: buildings.results || [],
     inventory: inventory.results || [],
     plots: plots.results || [],
     animals: animals.results || [],
-    arena, battle,
+    arena,
+    battle,
     buildingTypes: BUILDINGS
   };
 }
@@ -241,7 +279,10 @@ async function changeInventory(db, id, item, amount) {
   `).bind(id, item).first();
 
   const current = row ? row.amount : 0;
-  if (current + amount < 0) throw new Error(`Недостатньо ресурсу: ${item}`);
+
+  if (current + amount < 0) {
+    throw new Error(`Недостатньо ресурсу: ${item}`);
+  }
 
   await db.prepare(`
     INSERT INTO gc2_inventory (telegram_id,item,amount)
@@ -265,7 +306,9 @@ async function addXP(db, id, amount) {
   }
 
   await db.prepare(`
-    UPDATE gc2_players SET level=?,xp=? WHERE telegram_id=?
+    UPDATE gc2_players
+    SET level=?,xp=?
+    WHERE telegram_id=?
   `).bind(level, xp, id).run();
 }
 
@@ -278,9 +321,15 @@ async function movePlayer(db, id, body) {
   }
 
   await db.prepare(`
-    UPDATE gc2_world SET x=?,y=?,updated_at=?
+    UPDATE gc2_world
+    SET x=?,y=?,updated_at=?
     WHERE telegram_id=?
-  `).bind(x, y, Math.floor(Date.now() / 1000), id).run();
+  `).bind(
+    x,
+    y,
+    Math.floor(Date.now() / 1000),
+    id
+  ).run();
 
   return { x, y };
 }
@@ -289,13 +338,19 @@ async function build(db, id, body) {
   const type = String(body.type || "");
   const config = BUILDINGS[type];
 
-  if (!config || type === "house") throw new Error("Невідомий об'єкт");
+  if (!config || type === "house") {
+    throw new Error("Невідомий об'єкт");
+  }
 
   const x = Number(body.x);
   const y = Number(body.y);
 
-  if (!Number.isFinite(x) || !Number.isFinite(y) ||
-      x < 1 || x > 38 || y < 1 || y > 28) {
+  if (
+    !Number.isFinite(x) ||
+    !Number.isFinite(y) ||
+    x < 1 || x > 38 ||
+    y < 1 || y > 28
+  ) {
     throw new Error("Некоректне місце будівництва");
   }
 
@@ -304,16 +359,26 @@ async function build(db, id, body) {
     WHERE telegram_id=? AND ABS(x-?)<3 AND ABS(y-?)<3
   `).bind(id, x, y).first();
 
-  if (existing) throw new Error("Тут замало місця");
+  if (existing) {
+    throw new Error("Тут замало місця");
+  }
 
   await changeInventory(db, id, "coins", -config.cost);
 
   const now = Math.floor(Date.now() / 1000);
+
   await db.prepare(`
     INSERT INTO gc2_buildings
     (telegram_id,type,x,y,level,started_at,ready_at)
     VALUES(?,?,?,?,1,?,?)
-  `).bind(id, type, x, y, now, now + config.time).run();
+  `).bind(
+    id,
+    type,
+    x,
+    y,
+    now,
+    now + config.time
+  ).run();
 
   return { success: true };
 }
@@ -324,65 +389,98 @@ async function farmAction(db, id, body) {
 
   if (action === "plant") {
     const crop = String(body.crop || "wheat");
-    if (!["wheat"].includes(crop)) throw new Error("Невідома культура");
+
+    if (!["wheat"].includes(crop)) {
+      throw new Error("Невідома культура");
+    }
 
     const plot = await db.prepare(`
-      SELECT * FROM gc2_plots WHERE id=? AND telegram_id=?
+      SELECT * FROM gc2_plots
+      WHERE id=? AND telegram_id=?
     `).bind(plotId, id).first();
 
-    if (!plot || plot.crop) throw new Error("Ділянка недоступна");
+    if (!plot || plot.crop) {
+      throw new Error("Ділянка недоступна");
+    }
 
     await changeInventory(db, id, "wheat", -1);
 
     const now = Math.floor(Date.now() / 1000);
+
     await db.prepare(`
-      UPDATE gc2_plots SET crop=?,planted_at=?,ready_at=?
+      UPDATE gc2_plots
+      SET crop=?,planted_at=?,ready_at=?
       WHERE id=? AND telegram_id=?
-    `).bind(crop, now, now + 60, plotId, id).run();
+    `).bind(
+      crop,
+      now,
+      now + 60,
+      plotId,
+      id
+    ).run();
 
     return { success: true };
   }
 
   if (action === "harvest") {
     const plot = await db.prepare(`
-      SELECT * FROM gc2_plots WHERE id=? AND telegram_id=?
+      SELECT * FROM gc2_plots
+      WHERE id=? AND telegram_id=?
     `).bind(plotId, id).first();
 
-    if (!plot || !plot.crop) throw new Error("На ділянці нічого немає");
+    if (!plot || !plot.crop) {
+      throw new Error("На ділянці нічого немає");
+    }
+
     if (plot.ready_at > Math.floor(Date.now() / 1000)) {
       throw new Error("Урожай ще не дозрів");
     }
 
     await db.prepare(`
-      UPDATE gc2_plots SET crop='',planted_at=0,ready_at=0
+      UPDATE gc2_plots
+      SET crop='',planted_at=0,ready_at=0
       WHERE id=? AND telegram_id=?
     `).bind(plotId, id).run();
 
     await changeInventory(db, id, "wheat", 3);
     await addXP(db, id, 10);
+
     return { success: true, harvested: 3 };
   }
 
   if (action === "buy_chicken") {
     await changeInventory(db, id, "coins", -80);
+
     await db.prepare(`
-      INSERT INTO gc2_animals (telegram_id,type,x,y,fed_at)
+      INSERT INTO gc2_animals
+      (telegram_id,type,x,y,fed_at)
       VALUES(?,'chicken',14,12,?)
     `).bind(id, Math.floor(Date.now() / 1000)).run();
+
     return { success: true };
   }
 
   if (action === "feed") {
     const animal = await db.prepare(`
-      SELECT * FROM gc2_animals WHERE id=? AND telegram_id=?
+      SELECT * FROM gc2_animals
+      WHERE id=? AND telegram_id=?
     `).bind(Number(body.animal_id), id).first();
 
-    if (!animal) throw new Error("Тварину не знайдено");
+    if (!animal) {
+      throw new Error("Тварину не знайдено");
+    }
+
     await changeInventory(db, id, "wheat", -1);
 
     await db.prepare(`
-      UPDATE gc2_animals SET fed_at=? WHERE id=? AND telegram_id=?
-    `).bind(Math.floor(Date.now() / 1000), animal.id, id).run();
+      UPDATE gc2_animals
+      SET fed_at=?
+      WHERE id=? AND telegram_id=?
+    `).bind(
+      Math.floor(Date.now() / 1000),
+      animal.id,
+      id
+    ).run();
 
     return { success: true };
   }
@@ -393,10 +491,13 @@ async function farmAction(db, id, body) {
       WHERE telegram_id=? AND type='chicken'
     `).bind(id).first();
 
-    if (!animal) throw new Error("Спочатку придбай курку");
+    if (!animal) {
+      throw new Error("Спочатку придбай курку");
+    }
 
     await changeInventory(db, id, "eggs", 2);
     await addXP(db, id, 5);
+
     return { success: true, collected: 2 };
   }
 
@@ -406,10 +507,13 @@ async function farmAction(db, id, body) {
       WHERE telegram_id=? AND type='mill' AND ready_at<=?
     `).bind(id, Math.floor(Date.now() / 1000)).first();
 
-    if (!mill) throw new Error("Потрібен готовий млин");
+    if (!mill) {
+      throw new Error("Потрібен готовий млин");
+    }
 
     await changeInventory(db, id, "wheat", -2);
     await changeInventory(db, id, "flour", 1);
+
     return { success: true };
   }
 
@@ -419,11 +523,14 @@ async function farmAction(db, id, body) {
       WHERE telegram_id=? AND type='bakery' AND ready_at<=?
     `).bind(id, Math.floor(Date.now() / 1000)).first();
 
-    if (!bakery) throw new Error("Потрібна готова пекарня");
+    if (!bakery) {
+      throw new Error("Потрібна готова пекарня");
+    }
 
     await changeInventory(db, id, "flour", -1);
     await changeInventory(db, id, "bread", 1);
     await addXP(db, id, 8);
+
     return { success: true };
   }
 
@@ -436,19 +543,26 @@ async function startBattle(db, id) {
     WHERE telegram_id=? AND status='active'
   `).bind(id).first();
 
-  if (active) throw new Error("Бій уже триває");
+  if (active) {
+    throw new Error("Бій уже триває");
+  }
 
   const arena = await db.prepare(
     "SELECT * FROM gc2_arena WHERE telegram_id=?"
   ).bind(id).first();
 
   const enemyLevel = Math.max(1, arena.hero_level);
+
   await db.prepare(`
     INSERT INTO gc2_battles
     (telegram_id,hero_hp,enemy_hp,enemy_level,status,created_at)
     VALUES(?,100,?,?, 'active',?)
-  `).bind(id, 70 + enemyLevel * 20, enemyLevel,
-    Math.floor(Date.now() / 1000)).run();
+  `).bind(
+    id,
+    70 + enemyLevel * 20,
+    enemyLevel,
+    Math.floor(Date.now() / 1000)
+  ).run();
 
   return { success: true };
 }
@@ -460,12 +574,18 @@ async function battleAction(db, id, body) {
     ORDER BY id DESC LIMIT 1
   `).bind(id).first();
 
-  if (!battle) throw new Error("Спочатку розпочни бій");
+  if (!battle) {
+    throw new Error("Спочатку розпочни бій");
+  }
 
   const action = String(body.action || "");
-  const damage = action === "heavy" ? 30 : action === "attack" ? 18 : 0;
+  const damage =
+    action === "heavy" ? 30 :
+    action === "attack" ? 18 : 0;
 
-  if (!damage && action !== "heal") throw new Error("Невідома атака");
+  if (!damage && action !== "heal") {
+    throw new Error("Невідома атака");
+  }
 
   let heroHP = battle.hero_hp;
   let enemyHP = battle.enemy_hp;
@@ -477,7 +597,10 @@ async function battleAction(db, id, body) {
   }
 
   if (enemyHP > 0) {
-    heroHP = Math.max(0, heroHP - (8 + battle.enemy_level * 3));
+    heroHP = Math.max(
+      0,
+      heroHP - (8 + battle.enemy_level * 3)
+    );
   }
 
   let status = "active";
@@ -486,64 +609,100 @@ async function battleAction(db, id, body) {
   if (heroHP <= 0) status = "loss";
 
   await db.prepare(`
-    UPDATE gc2_battles SET hero_hp=?,enemy_hp=?,status=? WHERE id=?
-  `).bind(heroHP, enemyHP, status, battle.id).run();
+    UPDATE gc2_battles
+    SET hero_hp=?,enemy_hp=?,status=?
+    WHERE id=?
+  `).bind(
+    heroHP,
+    enemyHP,
+    status,
+    battle.id
+  ).run();
 
   if (status === "win") {
     await db.prepare(`
-      UPDATE gc2_arena SET wins=wins+1,hero_level=hero_level+1,
-      last_result='win' WHERE telegram_id=?
+      UPDATE gc2_arena
+      SET wins=wins+1,
+          hero_level=hero_level+1,
+          last_result='win'
+      WHERE telegram_id=?
     `).bind(id).run();
+
     await changeInventory(db, id, "coins", 50);
     await addXP(db, id, 30);
   } else if (status === "loss") {
     await db.prepare(`
-      UPDATE gc2_arena SET losses=losses+1,last_result='loss'
+      UPDATE gc2_arena
+      SET losses=losses+1,last_result='loss'
       WHERE telegram_id=?
     `).bind(id).run();
   }
 
-  return { hero_hp: heroHP, enemy_hp: enemyHP, status };
+  return {
+    hero_hp: heroHP,
+    enemy_hp: enemyHP,
+    status
+  };
 }
 
 async function telegramWebhook(request, env) {
-  const secret = request.headers.get("X-Telegram-Bot-Api-Secret-Token");
+  const secret = request.headers.get(
+    "X-Telegram-Bot-Api-Secret-Token"
+  );
+
   if (env.WEBHOOK_SECRET && secret !== env.WEBHOOK_SECRET) {
     return new Response("Forbidden", { status: 403 });
   }
 
   const update = await request.json();
   const message = update.message;
-  if (!message?.chat?.id) return response({ ok: true });
+
+  if (!message?.chat?.id) {
+    return response({ ok: true });
+  }
 
   const chatId = message.chat.id;
   const name = message.from?.first_name || "Гравець";
   const textMessage = message.text || "";
 
   let text = `Вітаю, ${name}! 🎮\n\nGAMER CLUB — твій ігровий світ.`;
-  let keyboard = {
+
+  const keyboard = {
     inline_keyboard: [[
-      { text: "🌾 Відкрити Farm World", web_app: { url: ARENA_URL } }
+      {
+        text: "🌾 Відкрити Farm World",
+        web_app: { url: ARENA_URL }
+      }
     ]]
   };
 
-  if (textMessage === "/profile") {
+  if (textMessage === "/profile" || textMessage.startsWith("/profile@")) {
     text = `👤 ${name}\n\nТвій профіль відкривається в ігровому світі.`;
   }
 
-  if (textMessage === "/help") {
+  if (textMessage === "/help" || textMessage.startsWith("/help@")) {
     text = "Команди:\n/start — головне меню\n/profile — профіль\n/help — допомога";
   }
 
-  await fetch(`https://api.telegram.org/bot${env.BOT_TOKEN}/sendMessage`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      chat_id: chatId,
-      text,
-      reply_markup: keyboard
-    })
-  });
+  const telegramResponse = await fetch(
+    `https://api.telegram.org/bot${env.BOT_TOKEN}/sendMessage`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        chat_id: chatId,
+        text,
+        reply_markup: keyboard
+      })
+    }
+  );
+
+  if (!telegramResponse.ok) {
+    return response({
+      ok: false,
+      error: "Telegram sendMessage failed"
+    }, 502);
+  }
 
   return response({ ok: true });
 }
@@ -559,19 +718,83 @@ export default {
 
     try {
       if (path === "/health") {
-        return response({ ok: true, game: "Gamer Club New World API" });
+        return response({
+          ok: true,
+          game: "Gamer Club New World API"
+        });
       }
 
       if (path === "/setup") {
+        if (!env.DB) {
+          return response({
+            ok: false,
+            error: "D1 binding DB не знайдено"
+          }, 500);
+        }
+
+        if (!env.BOT_TOKEN) {
+          return response({
+            ok: false,
+            error: "BOT_TOKEN secret не знайдено"
+          }, 500);
+        }
+
         await setupDB(env.DB);
-        return response({ ok: true, database: "ready" });
+
+        const webhookUrl = new URL("/webhook", url.origin).toString();
+
+        const webhookPayload = {
+          url: webhookUrl,
+          drop_pending_updates: false
+        };
+
+        if (env.WEBHOOK_SECRET) {
+          webhookPayload.secret_token = env.WEBHOOK_SECRET;
+        }
+
+        const setWebhookResponse = await fetch(
+          `https://api.telegram.org/bot${env.BOT_TOKEN}/setWebhook`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(webhookPayload)
+          }
+        );
+
+        const setWebhookResult = await setWebhookResponse.json();
+
+        if (!setWebhookResult.ok) {
+          return response({
+            ok: false,
+            database: "ready",
+            webhook_error: setWebhookResult.description || "Webhook registration failed"
+          }, 502);
+        }
+
+        const infoResponse = await fetch(
+          `https://api.telegram.org/bot${env.BOT_TOKEN}/getWebhookInfo`
+        );
+
+        const infoResult = await infoResponse.json();
+
+        return response({
+          ok: true,
+          database: "ready",
+          webhook_set: true,
+          webhook_info: infoResult.ok ? {
+            url: infoResult.result.url,
+            pending_update_count: infoResult.result.pending_update_count,
+            last_error_message: infoResult.result.last_error_message || null
+          } : null
+        });
       }
 
-      if (path.startsWith("/webhook")) {
+      if (path === "/webhook" && request.method === "POST") {
         return await telegramWebhook(request, env);
       }
 
       await setupDB(env.DB);
+
       const user = await authenticate(request, env);
       await ensurePlayer(env.DB, user);
 
@@ -584,7 +807,9 @@ export default {
         : {};
 
       if (path === "/api/v2/move") {
-        return response(await movePlayer(env.DB, user.id, body));
+        return response(
+          await movePlayer(env.DB, user.id, body)
+        );
       }
 
       if (path === "/api/v2/build") {
@@ -594,7 +819,11 @@ export default {
 
       if (path === "/api/v2/farm") {
         const result = await farmAction(env.DB, user.id, body);
-        return response({ ...result, state: await getState(env.DB, user.id) });
+
+        return response({
+          ...result,
+          state: await getState(env.DB, user.id)
+        });
       }
 
       if (path === "/api/v2/arena/start") {
@@ -604,12 +833,19 @@ export default {
 
       if (path === "/api/v2/arena/action") {
         const result = await battleAction(env.DB, user.id, body);
-        return response({ ...result, state: await getState(env.DB, user.id) });
+
+        return response({
+          ...result,
+          state: await getState(env.DB, user.id)
+        });
       }
 
       return response({ error: "Not found" }, 404);
+
     } catch (error) {
-      return response({ error: error.message || "Server error" }, 400);
+      return response({
+        error: error.message || "Server error"
+      }, 400);
     }
   }
 };
