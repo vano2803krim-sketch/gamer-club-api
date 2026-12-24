@@ -56,7 +56,6 @@ async function setupDB(db){
     PRIMARY KEY(telegram_id,building_id)
   )`).run();
 
-  // Совместимость со старой базой
   for(const sql of [
     "ALTER TABLE farm_buildings ADD COLUMN x REAL DEFAULT 0",
     "ALTER TABLE farm_buildings ADD COLUMN y REAL DEFAULT 0",
@@ -114,7 +113,6 @@ async function register(db,id,user={}){
     (telegram_id,building_id,built_at,x,y,level,ready_at)
     VALUES(?,'house',?,900,370,1,0)`).bind(uid,t).run();
 
-  // Координаты старой осели
   await db.prepare(`UPDATE farm_buildings SET x=900,y=370
     WHERE telegram_id=? AND building_id='house' AND x=0 AND y=0`)
     .bind(uid).run();
@@ -160,6 +158,7 @@ async function getBuildings(db,id){
 
     return {
       id,
+      building_id:id,
       name:b.name,
       cost:b.cost,
       built:ready,
@@ -185,17 +184,20 @@ async function getFarmData(db,id){
   return {
     plots:(plots.results||[]).map(p=>({
       id:p.plot_id,
+      plot_id:p.plot_id,
       crop:p.crop,
       planted_at:p.planted_at,
       ready:!!p.crop&&t-Number(p.planted_at)>=60
     })),
 
-    inventory:Object.fromEntries(
-      (inventory.results||[]).map(x=>[x.item,Number(x.amount)])
-    ),
+    inventory:(inventory.results||[]).map(x=>({
+      item:x.item,
+      amount:Number(x.amount)
+    })),
 
     animals:(animals.results||[]).map(a=>({
       id:a.animal_id,
+      animal_id:a.animal_id,
       kind:a.kind,
       level:a.level,
       ready:t-Number(a.last_product_at)>=120
@@ -318,7 +320,7 @@ async function arenaAction(db,id,move){
     let d=15+Math.floor(Math.random()*11);
     enemy=Math.max(0,enemy-d);
     message=`Ти завдав ${d} шкоди!`;
-  }else if(move==="heavy"){
+  }else if(move==="heavy"||move==="heavy_attack"){
     let d=25+Math.floor(Math.random()*16);
     enemy=Math.max(0,enemy-d);
     message=`Потужний удар! Шкода: ${d}!`;
@@ -568,7 +570,6 @@ async function farmAction(db,id,action,body={}){
   return {message,...await playerState(db,uid)};
 }
 
-// Размещение и запуск строительства
 async function buildBuilding(db,id,buildingId,x,y){
   const b=BUILDINGS[buildingId];
   const uid=String(id);
@@ -623,7 +624,6 @@ async function buildBuilding(db,id,buildingId,x,y){
   };
 }
 
-// Улучшение здания
 async function upgradeBuilding(db,id,buildingId){
   const uid=String(id),t=now();
 
