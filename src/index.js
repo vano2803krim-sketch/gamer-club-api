@@ -1,21 +1,6 @@
 
-const ARENA_URL = "https://gamer-club-arena.vano2803krim.workers.dev";
+const GAME_URL = "https://gamer-club-arena.vano2803krim.workers.dev";
 const MAX_INIT_AGE = 86400;
-
-const BUILDINGS = {
-  house: { name: "Будинок", cost: 0, time: 0, x: 8, y: 8 },
-  barn: { name: "Комора", cost: 100, time: 30 },
-  coop: { name: "Курник", cost: 150, time: 45 },
-  garden: { name: "Город", cost: 80, time: 20 },
-  mill: { name: "Млин", cost: 250, time: 90 },
-  stable: { name: "Стайня", cost: 350, time: 120 },
-  bakery: { name: "Пекарня", cost: 300, time: 100 }
-};
-
-const START_INVENTORY = {
-  wood: 30, stone: 20, wheat: 10, flour: 0,
-  bread: 0, milk: 0, eggs: 0, coins: 100
-};
 
 const CORS = {
   "Access-Control-Allow-Origin": "*",
@@ -32,85 +17,43 @@ function response(data, status = 200) {
 
 async function setupDB(db) {
   const sql = [
-    `CREATE TABLE IF NOT EXISTS gc2_players (
+    `CREATE TABLE IF NOT EXISTS gw_players (
       telegram_id TEXT PRIMARY KEY,
       username TEXT DEFAULT '',
       first_name TEXT DEFAULT '',
       level INTEGER DEFAULT 1,
       xp INTEGER DEFAULT 0,
-      coins INTEGER DEFAULT 100,
-      created_at INTEGER NOT NULL
-    )`,
-    `CREATE TABLE IF NOT EXISTS gc2_world (
-      telegram_id TEXT PRIMARY KEY,
-      x REAL DEFAULT 8,
-      y REAL DEFAULT 8,
-      energy INTEGER DEFAULT 100,
-      land_level INTEGER DEFAULT 1,
+      coins INTEGER DEFAULT 0,
+      checkpoint INTEGER DEFAULT 0,
+      created_at INTEGER NOT NULL,
       updated_at INTEGER NOT NULL
     )`,
-    `CREATE TABLE IF NOT EXISTS gc2_buildings (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      telegram_id TEXT NOT NULL,
-      type TEXT NOT NULL,
-      x REAL NOT NULL,
-      y REAL NOT NULL,
-      level INTEGER DEFAULT 1,
-      started_at INTEGER NOT NULL,
-      ready_at INTEGER NOT NULL
-    )`,
-    `CREATE TABLE IF NOT EXISTS gc2_inventory (
-      telegram_id TEXT NOT NULL,
-      item TEXT NOT NULL,
-      amount INTEGER DEFAULT 0,
-      PRIMARY KEY(telegram_id,item)
-    )`,
-    `CREATE TABLE IF NOT EXISTS gc2_plots (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      telegram_id TEXT NOT NULL,
-      x INTEGER NOT NULL,
-      y INTEGER NOT NULL,
-      crop TEXT DEFAULT '',
-      planted_at INTEGER DEFAULT 0,
-      ready_at INTEGER DEFAULT 0,
-      UNIQUE(telegram_id,x,y)
-    )`,
-    `CREATE TABLE IF NOT EXISTS gc2_animals (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      telegram_id TEXT NOT NULL,
-      type TEXT NOT NULL,
-      x REAL NOT NULL,
-      y REAL NOT NULL,
-      level INTEGER DEFAULT 1,
-      fed_at INTEGER DEFAULT 0
-    )`,
-    `CREATE TABLE IF NOT EXISTS gc2_arena (
+    `CREATE TABLE IF NOT EXISTS gw_presence (
       telegram_id TEXT PRIMARY KEY,
-      hero_level INTEGER DEFAULT 1,
-      wins INTEGER DEFAULT 0,
-      losses INTEGER DEFAULT 0,
-      last_result TEXT DEFAULT ''
+      x REAL DEFAULT 0,
+      y REAL DEFAULT 0.5,
+      z REAL DEFAULT 0,
+      last_seen INTEGER NOT NULL
     )`,
-    `CREATE TABLE IF NOT EXISTS gc2_battles (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
+    `CREATE TABLE IF NOT EXISTS gw_collected (
       telegram_id TEXT NOT NULL,
-      hero_hp INTEGER NOT NULL,
-      enemy_hp INTEGER NOT NULL,
-      enemy_level INTEGER NOT NULL,
-      status TEXT DEFAULT 'active',
-      created_at INTEGER NOT NULL
+      level_id TEXT NOT NULL,
+      crystal_id TEXT NOT NULL,
+      collected_at INTEGER NOT NULL,
+      PRIMARY KEY(telegram_id,level_id,crystal_id)
     )`
   ];
 
-  for (const q of sql) {
-    await db.prepare(q).run();
+  for (const query of sql) {
+    await db.prepare(query).run();
   }
 }
 
 async function authenticate(request, env) {
   const initData = request.headers.get("X-Telegram-Init-Data");
+
   if (!initData || !env.BOT_TOKEN) {
-    throw new Error("Telegram authorization required");
+    throw new Error("Відкрий гру через Telegram");
   }
 
   const params = new URLSearchParams(initData);
@@ -120,9 +63,10 @@ async function authenticate(request, env) {
   if (
     !hash ||
     !authDate ||
-    Math.floor(Date.now() / 1000) - authDate > MAX_INIT_AGE
+    Math.floor(Date.now() / 1000) - authDate > MAX_INIT_AGE ||
+    authDate > Math.floor(Date.now() / 1000) + 60
   ) {
-    throw new Error("Telegram session expired");
+    throw new Error("Сесія Telegram застаріла. Перезапусти гру.");
   }
 
   const entries = [...params.entries()]
@@ -130,7 +74,7 @@ async function authenticate(request, env) {
     .sort(([a], [b]) => a.localeCompare(b));
 
   const checkString = entries
-    .map(([k, v]) => `${k}=${v}`)
+    .map(([key, value]) => `${key}=${value}`)
     .join("\n");
 
   const encoder = new TextEncoder();
@@ -155,17 +99,17 @@ async function authenticate(request, env) {
   );
 
   const calculated = [...await hmac(secret, checkString)]
-    .map(b => b.toString(16).padStart(2, "0"))
+    .map(byte => byte.toString(16).padStart(2, "0"))
     .join("");
 
   if (calculated !== hash) {
-    throw new Error("Invalid Telegram signature");
+    throw new Error("Помилка перевірки Telegram");
   }
 
   const user = JSON.parse(params.get("user") || "{}");
 
   if (!user.id) {
-    throw new Error("Telegram user not found");
+    throw new Error("Гравця не знайдено");
   }
 
   return {
@@ -179,470 +123,186 @@ async function ensurePlayer(db, user) {
   const now = Math.floor(Date.now() / 1000);
 
   await db.prepare(`
-    INSERT OR IGNORE INTO gc2_players
-    (telegram_id,username,first_name,created_at)
-    VALUES(?,?,?,?)
+    INSERT OR IGNORE INTO gw_players
+    (telegram_id,username,first_name,created_at,updated_at)
+    VALUES(?,?,?,?,?)
   `).bind(
     user.id,
     user.username,
     user.first_name,
+    now,
     now
   ).run();
 
-  await db.prepare(`
-    INSERT OR IGNORE INTO gc2_world (telegram_id,updated_at)
-    VALUES(?,?)
-  `).bind(user.id, now).run();
-
-  await db.prepare(`
-    INSERT OR IGNORE INTO gc2_arena (telegram_id)
-    VALUES(?)
-  `).bind(user.id).run();
-
-  for (const [item, amount] of Object.entries(START_INVENTORY)) {
+  // Перенесення профілю зі старої системи, якщо він існує.
+  try {
     await db.prepare(`
-      INSERT OR IGNORE INTO gc2_inventory
-      (telegram_id,item,amount)
-      VALUES(?,?,?)
-    `).bind(user.id, item, amount).run();
+      UPDATE gw_players
+      SET
+        username=CASE WHEN username='' THEN ? ELSE username END,
+        first_name=CASE WHEN first_name='' THEN ? ELSE first_name END
+      WHERE telegram_id=?
+    `).bind(user.username, user.first_name, user.id).run();
+
+    const oldPlayer = await db.prepare(`
+      SELECT level,xp,coins
+      FROM gc2_players
+      WHERE telegram_id=?
+    `).bind(user.id).first();
+
+    if (oldPlayer) {
+      await db.prepare(`
+        UPDATE gw_players
+        SET
+          level=MAX(level,?),
+          xp=MAX(xp,?),
+          coins=MAX(coins,?),
+          updated_at=?
+        WHERE telegram_id=?
+      `).bind(
+        oldPlayer.level || 1,
+        oldPlayer.xp || 0,
+        oldPlayer.coins || 0,
+        now,
+        user.id
+      ).run();
+    }
+  } catch (error) {
+    // Старі таблиці не потрібні для роботи нової гри.
   }
 
   await db.prepare(`
-    INSERT OR IGNORE INTO gc2_buildings
-    (telegram_id,type,x,y,level,started_at,ready_at)
-    VALUES(?,?,8,8,1,?,?)
-  `).bind(user.id, "house", now, now).run();
-
-  for (let y = 11; y <= 13; y++) {
-    for (let x = 7; x <= 10; x++) {
-      await db.prepare(`
-        INSERT OR IGNORE INTO gc2_plots
-        (telegram_id,x,y)
-        VALUES(?,?,?)
-      `).bind(user.id, x, y).run();
-    }
-  }
+    INSERT OR IGNORE INTO gw_presence
+    (telegram_id,x,y,z,last_seen)
+    VALUES(?,0,0.5,0,?)
+  `).bind(user.id, now).run();
 }
 
 async function getState(db, id) {
-  const player = await db.prepare(
-    "SELECT * FROM gc2_players WHERE telegram_id=?"
-  ).bind(id).first();
-
-  const world = await db.prepare(
-    "SELECT * FROM gc2_world WHERE telegram_id=?"
-  ).bind(id).first();
-
-  const buildings = await db.prepare(
-    "SELECT * FROM gc2_buildings WHERE telegram_id=?"
-  ).bind(id).all();
-
-  const inventory = await db.prepare(
-    "SELECT item,amount FROM gc2_inventory WHERE telegram_id=?"
-  ).bind(id).all();
-
-  const plots = await db.prepare(
-    "SELECT * FROM gc2_plots WHERE telegram_id=?"
-  ).bind(id).all();
-
-  const animals = await db.prepare(
-    "SELECT * FROM gc2_animals WHERE telegram_id=?"
-  ).bind(id).all();
-
-  const arena = await db.prepare(
-    "SELECT * FROM gc2_arena WHERE telegram_id=?"
-  ).bind(id).first();
-
-  const battle = await db.prepare(`
-    SELECT * FROM gc2_battles
-    WHERE telegram_id=? AND status='active'
-    ORDER BY id DESC LIMIT 1
+  const player = await db.prepare(`
+    SELECT telegram_id,username,first_name,level,xp,coins,checkpoint
+    FROM gw_players
+    WHERE telegram_id=?
   `).bind(id).first();
+
+  const collected = await db.prepare(`
+    SELECT crystal_id
+    FROM gw_collected
+    WHERE telegram_id=? AND level_id='sky-parkour'
+  `).bind(id).all();
+
+  const online = await db.prepare(`
+    SELECT p.telegram_id,p.username,u.first_name,p.x,p.y,p.z
+    FROM gw_presence p
+    LEFT JOIN gw_players u ON u.telegram_id=p.telegram_id
+    WHERE p.telegram_id<>?
+      AND p.last_seen>?
+    LIMIT 30
+  `).bind(id, Math.floor(Date.now() / 1000) - 30).all();
 
   return {
     player,
-    world,
-    buildings: buildings.results || [],
-    inventory: inventory.results || [],
-    plots: plots.results || [],
-    animals: animals.results || [],
-    arena,
-    battle,
-    buildingTypes: BUILDINGS
+    collected: (collected.results || []).map(row => row.crystal_id),
+    online: online.results || []
   };
 }
 
-async function changeInventory(db, id, item, amount) {
-  const row = await db.prepare(`
-    SELECT amount FROM gc2_inventory
-    WHERE telegram_id=? AND item=?
-  `).bind(id, item).first();
-
-  const current = row ? row.amount : 0;
-
-  if (current + amount < 0) {
-    throw new Error(`Недостатньо ресурсу: ${item}`);
-  }
-
-  await db.prepare(`
-    INSERT INTO gc2_inventory (telegram_id,item,amount)
-    VALUES(?,?,?)
-    ON CONFLICT(telegram_id,item)
-    DO UPDATE SET amount=excluded.amount
-  `).bind(id, item, current + amount).run();
-}
-
-async function addXP(db, id, amount) {
-  const player = await db.prepare(
-    "SELECT level,xp FROM gc2_players WHERE telegram_id=?"
-  ).bind(id).first();
-
-  let level = player.level;
-  let xp = player.xp + amount;
-
-  while (xp >= level * 100) {
-    xp -= level * 100;
-    level++;
-  }
-
-  await db.prepare(`
-    UPDATE gc2_players
-    SET level=?,xp=?
-    WHERE telegram_id=?
-  `).bind(level, xp, id).run();
-}
-
-async function movePlayer(db, id, body) {
-  const x = Math.max(1, Math.min(38, Number(body.x)));
-  const y = Math.max(1, Math.min(28, Number(body.y)));
-
-  if (!Number.isFinite(x) || !Number.isFinite(y)) {
-    throw new Error("Некоректна позиція");
-  }
-
-  await db.prepare(`
-    UPDATE gc2_world
-    SET x=?,y=?,updated_at=?
-    WHERE telegram_id=?
-  `).bind(
-    x,
-    y,
-    Math.floor(Date.now() / 1000),
-    id
-  ).run();
-
-  return { x, y };
-}
-
-async function build(db, id, body) {
-  const type = String(body.type || "");
-  const config = BUILDINGS[type];
-
-  if (!config || type === "house") {
-    throw new Error("Невідомий об'єкт");
-  }
-
+async function updatePresence(db, id, body) {
   const x = Number(body.x);
   const y = Number(body.y);
+  const z = Number(body.z);
 
   if (
     !Number.isFinite(x) ||
     !Number.isFinite(y) ||
-    x < 1 || x > 38 ||
-    y < 1 || y > 28
+    !Number.isFinite(z) ||
+    Math.abs(x) > 1000 ||
+    Math.abs(y) > 1000 ||
+    Math.abs(z) > 1000
   ) {
-    throw new Error("Некоректне місце будівництва");
+    throw new Error("Некоректна позиція");
   }
-
-  const existing = await db.prepare(`
-    SELECT id FROM gc2_buildings
-    WHERE telegram_id=? AND ABS(x-?)<3 AND ABS(y-?)<3
-  `).bind(id, x, y).first();
-
-  if (existing) {
-    throw new Error("Тут замало місця");
-  }
-
-  await changeInventory(db, id, "coins", -config.cost);
 
   const now = Math.floor(Date.now() / 1000);
 
   await db.prepare(`
-    INSERT INTO gc2_buildings
-    (telegram_id,type,x,y,level,started_at,ready_at)
-    VALUES(?,?,?,?,1,?,?)
-  `).bind(
-    id,
-    type,
-    x,
-    y,
-    now,
-    now + config.time
-  ).run();
+    INSERT INTO gw_presence
+    (telegram_id,x,y,z,last_seen)
+    VALUES(?,?,?,?,?)
+    ON CONFLICT(telegram_id) DO UPDATE SET
+      x=excluded.x,
+      y=excluded.y,
+      z=excluded.z,
+      last_seen=excluded.last_seen
+  `).bind(id, x, y, z, now).run();
 
   return { success: true };
 }
 
-async function farmAction(db, id, body) {
-  const action = String(body.action || "");
-  const plotId = Number(body.plot_id);
+async function collectCrystal(db, id, body) {
+  const crystalId = String(body.crystal_id || "");
 
-  if (action === "plant") {
-    const crop = String(body.crop || "wheat");
-
-    if (!["wheat"].includes(crop)) {
-      throw new Error("Невідома культура");
-    }
-
-    const plot = await db.prepare(`
-      SELECT * FROM gc2_plots
-      WHERE id=? AND telegram_id=?
-    `).bind(plotId, id).first();
-
-    if (!plot || plot.crop) {
-      throw new Error("Ділянка недоступна");
-    }
-
-    await changeInventory(db, id, "wheat", -1);
-
-    const now = Math.floor(Date.now() / 1000);
-
-    await db.prepare(`
-      UPDATE gc2_plots
-      SET crop=?,planted_at=?,ready_at=?
-      WHERE id=? AND telegram_id=?
-    `).bind(
-      crop,
-      now,
-      now + 60,
-      plotId,
-      id
-    ).run();
-
-    return { success: true };
+  if (!/^[a-z0-9_-]{1,40}$/.test(crystalId)) {
+    throw new Error("Невірний кристал");
   }
 
-  if (action === "harvest") {
-    const plot = await db.prepare(`
-      SELECT * FROM gc2_plots
-      WHERE id=? AND telegram_id=?
-    `).bind(plotId, id).first();
-
-    if (!plot || !plot.crop) {
-      throw new Error("На ділянці нічого немає");
-    }
-
-    if (plot.ready_at > Math.floor(Date.now() / 1000)) {
-      throw new Error("Урожай ще не дозрів");
-    }
-
-    await db.prepare(`
-      UPDATE gc2_plots
-      SET crop='',planted_at=0,ready_at=0
-      WHERE id=? AND telegram_id=?
-    `).bind(plotId, id).run();
-
-    await changeInventory(db, id, "wheat", 3);
-    await addXP(db, id, 10);
-
-    return { success: true, harvested: 3 };
-  }
-
-  if (action === "buy_chicken") {
-    await changeInventory(db, id, "coins", -80);
-
-    await db.prepare(`
-      INSERT INTO gc2_animals
-      (telegram_id,type,x,y,fed_at)
-      VALUES(?,'chicken',14,12,?)
-    `).bind(id, Math.floor(Date.now() / 1000)).run();
-
-    return { success: true };
-  }
-
-  if (action === "feed") {
-    const animal = await db.prepare(`
-      SELECT * FROM gc2_animals
-      WHERE id=? AND telegram_id=?
-    `).bind(Number(body.animal_id), id).first();
-
-    if (!animal) {
-      throw new Error("Тварину не знайдено");
-    }
-
-    await changeInventory(db, id, "wheat", -1);
-
-    await db.prepare(`
-      UPDATE gc2_animals
-      SET fed_at=?
-      WHERE id=? AND telegram_id=?
-    `).bind(
-      Math.floor(Date.now() / 1000),
-      animal.id,
-      id
-    ).run();
-
-    return { success: true };
-  }
-
-  if (action === "collect_eggs") {
-    const animal = await db.prepare(`
-      SELECT id FROM gc2_animals
-      WHERE telegram_id=? AND type='chicken'
-    `).bind(id).first();
-
-    if (!animal) {
-      throw new Error("Спочатку придбай курку");
-    }
-
-    await changeInventory(db, id, "eggs", 2);
-    await addXP(db, id, 5);
-
-    return { success: true, collected: 2 };
-  }
-
-  if (action === "make_flour") {
-    const mill = await db.prepare(`
-      SELECT id FROM gc2_buildings
-      WHERE telegram_id=? AND type='mill' AND ready_at<=?
-    `).bind(id, Math.floor(Date.now() / 1000)).first();
-
-    if (!mill) {
-      throw new Error("Потрібен готовий млин");
-    }
-
-    await changeInventory(db, id, "wheat", -2);
-    await changeInventory(db, id, "flour", 1);
-
-    return { success: true };
-  }
-
-  if (action === "bake_bread") {
-    const bakery = await db.prepare(`
-      SELECT id FROM gc2_buildings
-      WHERE telegram_id=? AND type='bakery' AND ready_at<=?
-    `).bind(id, Math.floor(Date.now() / 1000)).first();
-
-    if (!bakery) {
-      throw new Error("Потрібна готова пекарня");
-    }
-
-    await changeInventory(db, id, "flour", -1);
-    await changeInventory(db, id, "bread", 1);
-    await addXP(db, id, 8);
-
-    return { success: true };
-  }
-
-  throw new Error("Невідома дія");
-}
-
-async function startBattle(db, id) {
-  const active = await db.prepare(`
-    SELECT id FROM gc2_battles
-    WHERE telegram_id=? AND status='active'
-  `).bind(id).first();
-
-  if (active) {
-    throw new Error("Бій уже триває");
-  }
-
-  const arena = await db.prepare(
-    "SELECT * FROM gc2_arena WHERE telegram_id=?"
-  ).bind(id).first();
-
-  const enemyLevel = Math.max(1, arena.hero_level);
-
-  await db.prepare(`
-    INSERT INTO gc2_battles
-    (telegram_id,hero_hp,enemy_hp,enemy_level,status,created_at)
-    VALUES(?,100,?,?, 'active',?)
+  const result = await db.prepare(`
+    INSERT OR IGNORE INTO gw_collected
+    (telegram_id,level_id,crystal_id,collected_at)
+    VALUES(?,'sky-parkour',?,?)
   `).bind(
     id,
-    70 + enemyLevel * 20,
-    enemyLevel,
+    crystalId,
     Math.floor(Date.now() / 1000)
   ).run();
 
-  return { success: true };
-}
+  const inserted = Number(result.meta?.changes || 0) > 0;
 
-async function battleAction(db, id, body) {
-  const battle = await db.prepare(`
-    SELECT * FROM gc2_battles
-    WHERE telegram_id=? AND status='active'
-    ORDER BY id DESC LIMIT 1
-  `).bind(id).first();
-
-  if (!battle) {
-    throw new Error("Спочатку розпочни бій");
-  }
-
-  const action = String(body.action || "");
-  const damage =
-    action === "heavy" ? 30 :
-    action === "attack" ? 18 : 0;
-
-  if (!damage && action !== "heal") {
-    throw new Error("Невідома атака");
-  }
-
-  let heroHP = battle.hero_hp;
-  let enemyHP = battle.enemy_hp;
-
-  if (action === "heal") {
-    heroHP = Math.min(100, heroHP + 25);
-  } else {
-    enemyHP = Math.max(0, enemyHP - damage);
-  }
-
-  if (enemyHP > 0) {
-    heroHP = Math.max(
-      0,
-      heroHP - (8 + battle.enemy_level * 3)
-    );
-  }
-
-  let status = "active";
-
-  if (enemyHP <= 0) status = "win";
-  if (heroHP <= 0) status = "loss";
-
-  await db.prepare(`
-    UPDATE gc2_battles
-    SET hero_hp=?,enemy_hp=?,status=?
-    WHERE id=?
-  `).bind(
-    heroHP,
-    enemyHP,
-    status,
-    battle.id
-  ).run();
-
-  if (status === "win") {
+  if (inserted) {
     await db.prepare(`
-      UPDATE gc2_arena
-      SET wins=wins+1,
-          hero_level=hero_level+1,
-          last_result='win'
+      UPDATE gw_players
+      SET coins=coins+5,xp=xp+10,updated_at=?
       WHERE telegram_id=?
-    `).bind(id).run();
+    `).bind(Math.floor(Date.now() / 1000), id).run();
 
-    await changeInventory(db, id, "coins", 50);
-    await addXP(db, id, 30);
-  } else if (status === "loss") {
     await db.prepare(`
-      UPDATE gc2_arena
-      SET losses=losses+1,last_result='loss'
-      WHERE telegram_id=?
+      UPDATE gw_players
+      SET
+        level=level+1,
+        xp=xp-level*100
+      WHERE telegram_id=? AND xp>=level*100
     `).bind(id).run();
   }
 
   return {
-    hero_hp: heroHP,
-    enemy_hp: enemyHP,
-    status
+    success: true,
+    already_collected: !inserted,
+    reward: inserted ? { coins: 5, xp: 10 } : { coins: 0, xp: 0 }
   };
+}
+
+async function saveCheckpoint(db, id, body) {
+  const checkpoint = Number(body.checkpoint);
+
+  if (
+    !Number.isInteger(checkpoint) ||
+    checkpoint < 0 ||
+    checkpoint > 3
+  ) {
+    throw new Error("Невірна контрольна точка");
+  }
+
+  await db.prepare(`
+    UPDATE gw_players
+    SET checkpoint=MAX(checkpoint,?),updated_at=?
+    WHERE telegram_id=?
+  `).bind(
+    checkpoint,
+    Math.floor(Date.now() / 1000),
+    id
+  ).run();
+
+  return { success: true };
 }
 
 async function telegramWebhook(request, env) {
@@ -663,26 +323,32 @@ async function telegramWebhook(request, env) {
 
   const chatId = message.chat.id;
   const name = message.from?.first_name || "Гравець";
-  const textMessage = message.text || "";
+  const command = message.text || "";
 
-  let text = `Вітаю, ${name}! 🎮\n\nGAMER CLUB — твій ігровий світ.`;
+  let text = `Вітаю, ${name}! 🎮\n\nGAMER WORLD — твій світ пригод!\n\nБігай, стрибай, збирай кристали та проходь паркур.`;
+
+  if (
+    command === "/help" ||
+    command.startsWith("/help@")
+  ) {
+    text = "🎮 GAMER WORLD\n\n/start — відкрити гру\n/profile — твій профіль\n/help — допомога";
+  }
+
+  if (
+    command === "/profile" ||
+    command.startsWith("/profile@")
+  ) {
+    text = `👤 ${name}\n\nТвій профіль зберігається в GAMER WORLD. Відкрий гру, щоб продовжити пригоду!`;
+  }
 
   const keyboard = {
     inline_keyboard: [[
       {
-        text: "🌾 Відкрити Farm World",
-        web_app: { url: ARENA_URL }
+        text: "🌍 ГРАТИ В GAMER WORLD",
+        web_app: { url: GAME_URL }
       }
     ]]
   };
-
-  if (textMessage === "/profile" || textMessage.startsWith("/profile@")) {
-    text = `👤 ${name}\n\nТвій профіль відкривається в ігровому світі.`;
-  }
-
-  if (textMessage === "/help" || textMessage.startsWith("/help@")) {
-    text = "Команди:\n/start — головне меню\n/profile — профіль\n/help — допомога";
-  }
 
   const telegramResponse = await fetch(
     `https://api.telegram.org/bot${env.BOT_TOKEN}/sendMessage`,
@@ -720,7 +386,8 @@ export default {
       if (path === "/health") {
         return response({
           ok: true,
-          game: "Gamer Club New World API"
+          game: "GAMER WORLD",
+          version: "1.0"
         });
       }
 
@@ -741,10 +408,8 @@ export default {
 
         await setupDB(env.DB);
 
-        const webhookUrl = new URL("/webhook", url.origin).toString();
-
         const webhookPayload = {
-          url: webhookUrl,
+          url: new URL("/webhook", url.origin).toString(),
           drop_pending_updates: false
         };
 
@@ -752,7 +417,7 @@ export default {
           webhookPayload.secret_token = env.WEBHOOK_SECRET;
         }
 
-        const setWebhookResponse = await fetch(
+        const setResponse = await fetch(
           `https://api.telegram.org/bot${env.BOT_TOKEN}/setWebhook`,
           {
             method: "POST",
@@ -761,13 +426,13 @@ export default {
           }
         );
 
-        const setWebhookResult = await setWebhookResponse.json();
+        const setResult = await setResponse.json();
 
-        if (!setWebhookResult.ok) {
+        if (!setResult.ok) {
           return response({
             ok: false,
             database: "ready",
-            webhook_error: setWebhookResult.description || "Webhook registration failed"
+            webhook_error: setResult.description || "Webhook error"
           }, 502);
         }
 
@@ -775,16 +440,17 @@ export default {
           `https://api.telegram.org/bot${env.BOT_TOKEN}/getWebhookInfo`
         );
 
-        const infoResult = await infoResponse.json();
+        const info = await infoResponse.json();
 
         return response({
           ok: true,
+          game: "GAMER WORLD",
           database: "ready",
           webhook_set: true,
-          webhook_info: infoResult.ok ? {
-            url: infoResult.result.url,
-            pending_update_count: infoResult.result.pending_update_count,
-            last_error_message: infoResult.result.last_error_message || null
+          webhook_info: info.ok ? {
+            url: info.result.url,
+            pending_update_count: info.result.pending_update_count,
+            last_error_message: info.result.last_error_message || null
           } : null
         });
       }
@@ -793,47 +459,43 @@ export default {
         return await telegramWebhook(request, env);
       }
 
-      await setupDB(env.DB);
+      if (!path.startsWith("/api/game/")) {
+        return response({ error: "Not found" }, 404);
+      }
+
+      if (!env.DB) {
+        return response({ error: "D1 binding DB не знайдено" }, 500);
+      }
 
       const user = await authenticate(request, env);
       await ensurePlayer(env.DB, user);
 
-      if (path === "/api/v2/state" && request.method === "GET") {
+      if (path === "/api/game/state" && request.method === "GET") {
         return response(await getState(env.DB, user.id));
       }
 
-      const body = request.method === "POST"
-        ? await request.json()
-        : {};
+      if (request.method !== "POST") {
+        return response({ error: "Method not allowed" }, 405);
+      }
 
-      if (path === "/api/v2/move") {
+      const body = await request.json();
+
+      if (path === "/api/game/presence") {
         return response(
-          await movePlayer(env.DB, user.id, body)
+          await updatePresence(env.DB, user.id, body)
         );
       }
 
-      if (path === "/api/v2/build") {
-        await build(env.DB, user.id, body);
-        return response(await getState(env.DB, user.id));
-      }
-
-      if (path === "/api/v2/farm") {
-        const result = await farmAction(env.DB, user.id, body);
-
+      if (path === "/api/game/collect") {
+        const result = await collectCrystal(env.DB, user.id, body);
         return response({
           ...result,
           state: await getState(env.DB, user.id)
         });
       }
 
-      if (path === "/api/v2/arena/start") {
-        await startBattle(env.DB, user.id);
-        return response(await getState(env.DB, user.id));
-      }
-
-      if (path === "/api/v2/arena/action") {
-        const result = await battleAction(env.DB, user.id, body);
-
+      if (path === "/api/game/checkpoint") {
+        const result = await saveCheckpoint(env.DB, user.id, body);
         return response({
           ...result,
           state: await getState(env.DB, user.id)
