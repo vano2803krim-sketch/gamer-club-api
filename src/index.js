@@ -1,4 +1,3 @@
-
 const GAME_URL = "https://gamer-club-arena.vano2803krim.workers.dev";
 const MAX_INIT_AGE = 86400;
 
@@ -59,12 +58,13 @@ async function authenticate(request, env) {
   const params = new URLSearchParams(initData);
   const hash = params.get("hash");
   const authDate = Number(params.get("auth_date") || 0);
+  const now = Math.floor(Date.now() / 1000);
 
   if (
     !hash ||
     !authDate ||
-    Math.floor(Date.now() / 1000) - authDate > MAX_INIT_AGE ||
-    authDate > Math.floor(Date.now() / 1000) + 60
+    now - authDate > MAX_INIT_AGE ||
+    authDate > now + 60
   ) {
     throw new Error("Сесія Telegram застаріла. Перезапусти гру.");
   }
@@ -134,7 +134,6 @@ async function ensurePlayer(db, user) {
     now
   ).run();
 
-  // Перенесення профілю зі старої системи, якщо він існує.
   try {
     await db.prepare(`
       UPDATE gw_players
@@ -168,7 +167,7 @@ async function ensurePlayer(db, user) {
       ).run();
     }
   } catch (error) {
-    // Старі таблиці не потрібні для роботи нової гри.
+    // Стара таблиця може бути відсутня.
   }
 
   await db.prepare(`
@@ -191,8 +190,15 @@ async function getState(db, id) {
     WHERE telegram_id=? AND level_id='sky-parkour'
   `).bind(id).all();
 
+  // username беремо з gw_players, а не з gw_presence.
   const online = await db.prepare(`
-    SELECT p.telegram_id,p.username,u.first_name,p.x,p.y,p.z
+    SELECT
+      p.telegram_id,
+      u.username,
+      u.first_name,
+      p.x,
+      p.y,
+      p.z
     FROM gw_presence p
     LEFT JOIN gw_players u ON u.telegram_id=p.telegram_id
     WHERE p.telegram_id<>?
@@ -277,7 +283,9 @@ async function collectCrystal(db, id, body) {
   return {
     success: true,
     already_collected: !inserted,
-    reward: inserted ? { coins: 5, xp: 10 } : { coins: 0, xp: 0 }
+    reward: inserted
+      ? { coins: 5, xp: 10 }
+      : { coins: 0, xp: 0 }
   };
 }
 
@@ -387,7 +395,7 @@ export default {
         return response({
           ok: true,
           game: "GAMER WORLD",
-          version: "1.0"
+          version: "1.1"
         });
       }
 
@@ -488,6 +496,7 @@ export default {
 
       if (path === "/api/game/collect") {
         const result = await collectCrystal(env.DB, user.id, body);
+
         return response({
           ...result,
           state: await getState(env.DB, user.id)
@@ -496,6 +505,7 @@ export default {
 
       if (path === "/api/game/checkpoint") {
         const result = await saveCheckpoint(env.DB, user.id, body);
+
         return response({
           ...result,
           state: await getState(env.DB, user.id)
