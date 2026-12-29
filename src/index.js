@@ -91,7 +91,6 @@ async function setupDB(db) {
     await db.prepare(sql).run();
   }
 
-  // Миграция существующей таблицы без удаления старых данных.
   try {
     await db.prepare(
       `ALTER TABLE gw_rooms ADD COLUMN mode TEXT DEFAULT 'parkour'`
@@ -192,7 +191,6 @@ async function ensurePlayer(db, user) {
     WHERE telegram_id=?
   `).bind(user.username, user.first_name, user.id).run();
 
-  // Перенесення старих даних, якщо таблиця існує.
   try {
     const old = await db.prepare(`
       SELECT level,xp,coins
@@ -539,7 +537,6 @@ async function roomState(db,roomId,id) {
 
   if (!membership) throw new Error("Ти не учасник цієї кімнати");
 
-  // Гонка не зависає назавжди, якщо хтось відключився.
   if (
     room.status === "racing" &&
     now() - Number(room.started_at || now()) > RACE_TIMEOUT
