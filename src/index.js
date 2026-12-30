@@ -1,3 +1,4 @@
+
 const GAME_URL = "https://gamer-club-arena.vano2803krim.workers.dev";
 const BOT_USERNAME = "GAMER2027CLUB_bot";
 const MAX_INIT_AGE = 86400;
@@ -808,15 +809,7 @@ GAMER WORLD — твій світ пригод!
 Твій профіль зберігається в GAMER WORLD.`;
   }
 
-  const keyboard = {
-    keyboard: [[{
-      text: "🌍 GAMER WORLD",
-      web_app: { url: GAME_URL }
-    }]],
-    resize_keyboard: true,
-    is_persistent: true
-  };
-
+  // Убираем старую нижнюю клавиатуру GAMER WORLD.
   const result = await fetch(
     `https://api.telegram.org/bot${env.BOT_TOKEN}/sendMessage`,
     {
@@ -825,7 +818,9 @@ GAMER WORLD — твій світ пригод!
       body: JSON.stringify({
         chat_id: chatId,
         text,
-        reply_markup: keyboard
+        reply_markup: {
+          remove_keyboard: true
+        }
       })
     }
   );
@@ -854,7 +849,7 @@ export default {
         return response({
           ok: true,
           game: "GAMER WORLD",
-          version: "4.0"
+          version: "4.1"
         });
       }
 
@@ -903,12 +898,42 @@ export default {
           },502);
         }
 
+        // Меняем рабочую кнопку Telegram на GAMER WORLD.
+        const menu = await fetch(
+          `https://api.telegram.org/bot${env.BOT_TOKEN}/setChatMenuButton`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              menu_button: {
+                type: "web_app",
+                text: "🌍 GAMER WORLD",
+                web_app: {
+                  url: GAME_URL
+                }
+              }
+            })
+          }
+        );
+
+        const menuResult = await menu.json();
+
+        if (!menuResult.ok) {
+          return response({
+            ok: false,
+            database: "ready",
+            webhook_set: true,
+            menu_error: menuResult.description || "Menu button error"
+          },502);
+        }
+
         return response({
           ok: true,
           game: "GAMER WORLD",
           database: "ready",
           webhook_set: true,
-          version: "4.0"
+          menu_button: "GAMER WORLD",
+          version: "4.1"
         });
       }
 
